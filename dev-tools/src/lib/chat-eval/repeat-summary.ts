@@ -30,7 +30,7 @@ export type RepeatAnalysis = {
   trace?: { systemPrompt: string } | null;
 };
 
-/** `<바퀴>/<인물>.run.json` 의 모양(2026-11-12 기준선과 같다). 요약이 읽지 않는 칸(`state`, `messages`)은 그대로 둔다. */
+/** `<바퀴>/<인물>.run.json` 의 모양(2026-11-12 기준선과 같다). 요약이 읽는 칸만 적는다(`state`, `messages` 는 파일에 있어도 읽지 않는다). */
 export type RepeatRun = {
   pass: string;
   script: string;
@@ -39,8 +39,6 @@ export type RepeatRun = {
   greeting: string;
   turns: RepeatTurn[];
   closedBy: string;
-  state?: unknown;
-  messages?: unknown;
   analysis: { analyses: RepeatAnalysis[] };
   /** 없으면 한국어로 본다(테스트 기간의 실측은 한국어만이다). */
   language?: Language;

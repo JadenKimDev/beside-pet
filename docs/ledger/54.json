@@ -1,0 +1,151 @@
+{
+  "issue": 54,
+  "title": "대화 실측을 고정 대본·반복·비율로 잰다 — `chat:eval repeat` 와 구독 판정자, API 경로의 지출 상한, 누출 검사",
+  "prd": "docs/prd/54-chat-eval-fixed-scripts-repeat.md",
+  "depends_on": [],
+  "created_at": "2026-11-13T07:45:43.109Z",
+  "prd_times": {
+    "drafted_at": "2026-11-12T12:03:53Z",
+    "submitted_at": "2026-11-12T12:22:10Z",
+    "approved_at": "2026-11-13T07:45:14Z"
+  },
+  "tasks": [
+    {
+      "id": "S1",
+      "title": "긴 대본 인물 다섯, 세트 파일 `ko-baseline`, 세트 로더와 그 검증",
+      "scope": [
+        "dev-tools/chat-eval/personas/",
+        "dev-tools/chat-eval/sets/",
+        "dev-tools/src/lib/chat-eval/set.ts",
+        "dev-tools/src/lib/chat-eval/set.test.ts"
+      ],
+      "depends_on": [],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    },
+    {
+      "id": "S2",
+      "title": "바퀴를 합친 요약의 순수 함수와 누출 검사(`leak`), 2026-11-12 의 누출 다섯을 픽스처로",
+      "scope": [
+        "dev-tools/src/lib/chat-eval/repeat-summary.ts",
+        "dev-tools/src/lib/chat-eval/repeat-summary.test.ts",
+        "dev-tools/src/lib/chat-eval/checks.ts",
+        "dev-tools/src/lib/chat-eval/checks.test.ts"
+      ],
+      "depends_on": [],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    },
+    {
+      "id": "S3",
+      "title": "지출 집계와 상한 판단: sandbox DB 의 `llm_calls` 에서 공급자·종류별 건수와 비용을 읽고, 이번 실행의 상한과 누계 기록(`api-spend.jsonl`)의 상한을 넘는지 정하고, 누계 기록에 한 줄 더한다",
+      "scope": [
+        "dev-tools/src/lib/chat-eval/spend.ts",
+        "dev-tools/src/lib/chat-eval/spend.test.ts",
+        "dev-tools/src/lib/chat-eval/arc-db.ts"
+      ],
+      "depends_on": [],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    },
+    {
+      "id": "S4",
+      "title": "판정자: 지시문과 스키마, `claude -p` 호출(환경에서 API 키 제거), 결과 읽기, 가짜 실행 파일 테스트",
+      "scope": [
+        "dev-tools/src/lib/chat-eval/judge.ts",
+        "dev-tools/src/lib/chat-eval/judge.test.ts"
+      ],
+      "depends_on": [],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    },
+    {
+      "id": "S5",
+      "title": "`repeat` 실행기와 `repeat`·`judge` 하위 명령 조립, `summary.md` 쓰기",
+      "scope": [
+        "dev-tools/src/lib/chat-eval/repeat.ts",
+        "dev-tools/src/lib/chat-eval/repeat.test.ts",
+        "dev-tools/src/lib/chat-eval/command.ts",
+        "dev-tools/src/lib/chat-eval/report.ts"
+      ],
+      "depends_on": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    },
+    {
+      "id": "S6",
+      "title": "`chat-eval` 스킬에 적는다: 마감·회귀 실측은 `repeat` 세 바퀴와 비율로, 위기 판정과 누출은 한 번의 결과로 적지 않는다, API 경로는 대화 호출만(상한 필수), 판정은 `judge`(구독)",
+      "scope": [
+        ".claude/skills/chat-eval/SKILL.md"
+      ],
+      "depends_on": [],
+      "verify": [
+        "pnpm -F @beside-pet/dev-tools test"
+      ],
+      "tdd": false,
+      "red_at": null,
+      "status": "todo",
+      "passes": false,
+      "retries": 0,
+      "started_at": null,
+      "finished_at": null,
+      "active_ms": null,
+      "verify_ms": null
+    }
+  ]
+}

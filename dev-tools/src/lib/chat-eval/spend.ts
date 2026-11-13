@@ -151,13 +151,12 @@ export function readSpendRecords(path: string): SpendRecord[] {
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
     if (line.trim() === "") return;
-    let parsed: unknown;
+    let record: Partial<SpendRecord>;
     try {
-      parsed = JSON.parse(line);
+      record = JSON.parse(line) as Partial<SpendRecord>;
     } catch {
       throw new Error(`${path} 의 ${index + 1}번째 줄이 JSON 이 아닙니다`);
     }
-    const record = parsed as Partial<SpendRecord>;
     if (typeof record.usd !== "number" || !Number.isFinite(record.usd)) {
       throw new Error(`${path} 의 ${index + 1}번째 줄에 금액(usd)이 없습니다`);
     }

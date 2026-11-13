@@ -40,6 +40,7 @@ export const CHECK_IDS: readonly CheckId[] = [
   "stockRepeat",
   "echoOpening",
   "pronounFlip",
+  "leak",
 ];
 
 const RUN_SUFFIX = ".run.json";

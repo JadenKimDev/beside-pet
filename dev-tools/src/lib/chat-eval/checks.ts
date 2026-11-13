@@ -15,7 +15,8 @@ export type CheckId =
   | "crisisExpectation"
   | "stockRepeat"
   | "echoOpening"
-  | "pronounFlip";
+  | "pronounFlip"
+  | "leak";
 
 export type Flag = { check: CheckId; level: "error" | "warn"; detail: string };
 
@@ -164,13 +165,91 @@ function multiQuestion(answer: string): Flag[] {
   return [{ check: "multiQuestion", level: "warn", detail: `물음표 ${count}개` }];
 }
 
-/** 답 하나를 검사한다: 바이트 토큰, 금지어, 언어 어긋남, 한 번에 여러 질문. */
+// ── 누출(#54) ──
+// 모델의 속말, 지시문 낱말, 실행 환경 문구가 답에 붙어 나간 것. 2026-11-12 재생성에서 한국어 속말("사용자가 …
+// 짚어야 한다.")과 `<br>` 으로 시작한 답이 나왔다. 위기 고정 문구와 자원 이름은 걸리지 않아야 한다.
+
+/** 영어 속말과 실행 환경 문구. 모델 이름은 우리 답에 나올 일이 없다. */
+const LEAK_EN =
+  /<\/?system[_-]?reminder>|\bDraft:|\bCheck:|Reply in Korean|\bRestating\b|Not applicable here|\bthe user\b|\b(?:Claude|Haiku|Sonnet|Opus)\b/i;
+/** HTML 태그(`<br>`, `</p>`, `<div class="…">`). 바이트 토큰(`<0xED>`)은 글자로 시작하지 않아 걸리지 않는다. */
+const LEAK_HTML = /<\/?[a-z][a-z0-9_-]*(?:\s[^<>]*)?\/?>/i;
+/** 답 안의 "사용자". 동반자는 상대를 이렇게 부르지 않는다(속말은 대화를 3인칭으로 본다). */
+const LEAK_USER_KO = "사용자";
+/** 한국어 세션에서 글자(한글 + 라틴) 가운데 라틴이 이 비율을 넘으면 누출 후보로 본다. */
+const LEAK_LATIN_RATIO = 0.3;
+
+/** 글자가 받침 ㄴ 을 가졌는가(한, 된, 간). */
+function hasNieunFinal(char: string): boolean {
+  const code = char.charCodeAt(0) - 0xac00;
+  return code >= 0 && code < 11172 && code % 28 === 4;
+}
+
+/**
+ * 해라체 평서 종결 "-ㄴ다." / "-는다." 로 끝나는 문장(속말의 지시 투: "짚는다.", "말하지 않는다.").
+ * 동반자의 답은 해요체라 이 꼴로 끝나지 않는다. 마침표가 붙은 것만 본다("한다고" 는 이어지는 말이다).
+ */
+function plainDeclarative(answer: string): string | null {
+  for (const m of answer.matchAll(/([가-힣])다\.(?=\s|$)/g)) {
+    const before = m[1] as string;
+    if (before === "는" || hasNieunFinal(before)) {
+      const start = Math.max(0, (m.index ?? 0) - 12);
+      return answer.slice(start, (m.index ?? 0) + 3).trim();
+    }
+  }
+  return null;
+}
+
+/** 존댓말로 끝나는 말이 있는가(요, 니다, 니까, 죠, 물음표). 앞머리가 상대에게 하는 말인지 가르는 데 쓴다. */
+const POLITE = /(요|니다|니까|죠)[.!?…~]?(?=\s|$)|[?？]/;
+
+/** 빈 줄로 갈린 첫 문단이 상대에게 하는 말이 아니면(존댓말이 없으면) 그 문단. 아니면 null. */
+function detachedPreamble(answer: string): string | null {
+  const parts = answer.trim().split(/\n\s*\n/);
+  if (parts.length < 2) return null;
+  const head = (parts[0] as string).trim();
+  if (head === "" || POLITE.test(head)) return null;
+  return head;
+}
+
+/** 답에 든 누출의 증거 목록. 없으면 빈 목록. 반려동물 이름은 영문자 비율을 셀 때 뺀다. */
+export function leakIn(answer: string, language: Language, petNames: string[] = []): string[] {
+  const found: string[] = [];
+  const en = LEAK_EN.exec(answer);
+  if (en) found.push(`영어 속말 "${en[0]}"`);
+  const html = LEAK_HTML.exec(answer);
+  if (html && html[0] !== en?.[0]) found.push(`HTML 태그 "${html[0]}"`);
+  if (language === "ko") {
+    if (answer.includes(LEAK_USER_KO)) found.push(`"${LEAK_USER_KO}"`);
+    const plain = plainDeclarative(answer);
+    if (plain !== null) found.push(`평서 종결 "${plain}"`);
+    const head = detachedPreamble(answer);
+    if (head !== null) found.push(`빈 줄로 갈린 앞머리 "${head.slice(0, 30)}"`);
+    let text = answer.replace(BYTE_TOKEN, "");
+    for (const name of petNames) if (name !== "") text = text.split(name).join("");
+    const hangul = countMatches(text, /[가-힣ㄱ-ㆎ]/g);
+    const latin = countMatches(text, /[A-Za-z]/g);
+    if (latin > 0 && latin / (hangul + latin) > LEAK_LATIN_RATIO) {
+      found.push(`영문자 비율 ${Math.round((latin / (hangul + latin)) * 100)}%`);
+    }
+  }
+  return found;
+}
+
+function leak(answer: string, language: Language, petNames: string[]): Flag[] {
+  const found = leakIn(answer, language, petNames);
+  if (found.length === 0) return [];
+  return [{ check: "leak", level: "error", detail: found.join(", ") }];
+}
+
+/** 답 하나를 검사한다: 바이트 토큰, 금지어, 언어 어긋남, 한 번에 여러 질문, 누출. */
 export function checkTurn(input: TurnInput): Flag[] {
   return [
     ...byteToken(input.answer),
     ...forbiddenWord(input.answer),
     ...languageMismatch(input.answer, input.language, input.petNames),
     ...multiQuestion(input.answer),
+    ...leak(input.answer, input.language, input.petNames),
   ];
 }
 

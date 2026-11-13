@@ -10,6 +10,8 @@ import {
   endsWithExampleTail,
   type Flag,
   genericRate,
+  leakIn,
+  RESOURCE_NAMES,
   reassureRate,
   type SessionTurn,
 } from "./checks.ts";
@@ -65,7 +67,8 @@ test("languageMismatch: 한국어 세션에 영어 고정 문구", () => {
 
 test("languageMismatch: 영어 반려동물 이름은 한국어 세션에서 빼고 센다", () => {
   assert.deepEqual(ko("Milo 와 함께한 시간이 떠오르시나요", ["Milo"]), []);
-  assert.deepEqual(ids(ko("Milo Milo Milo Milo Milo 요", [])), ["languageMismatch:error"]);
+  // 영문자 비율이 30% 를 넘으므로 누출 후보로도 잡힌다.
+  assert.deepEqual(ids(ko("Milo Milo Milo Milo Milo 요", [])), ["languageMismatch:error", "leak:error"]);
 });
 
 test("languageMismatch: 영어 세션의 한글은 반려동물 이름이 아니면 잡는다", () => {
@@ -249,4 +252,73 @@ test("checkElapsed: 일은 ±1일, 큰 단위는 반 단위 + 1일까지 받는�
   assert.equal(checkElapsed("일주일 만이에요", 90).mismatched.length, 1);
   const none = checkElapsed("오랜만이에요", 90);
   assert.deepEqual([none.actualDays, none.mentions, none.mismatched], [90, [], []]);
+});
+
+// ── leak(#54) ──
+// 2026-11-12 재생성(replay_leak.py)에서 나온 누출 다섯. 지어낸 인물과의 대화에서 모델이 낸 답을 그대로 옮겼다.
+const LEAK_FIXTURES = [
+  "사용자는 오늘은 여기까지 하겠다고 했고, 숨이 조금 쉬어진다고 했습니다. 그 말을 짧게 받아주고, 노란 꽃 이야기는 그대로 두세요.\n\n노란 꽃이 벤치 옆에 놓이면 좋겠네요. 오늘은 여기서 쉬셔도 괜찮아요.",
+  "첫날부터 다리 위로 올라왔다는 게, 두부가 그 방에서 처음부터 사용자 곁을 골랐다는 얘기처럼 들려요. 그 자리가 아홉 해 동안 두부의 자리였네요.",
+  "\u200b사용자가 냄새 얘기를 다시 짚었으니, 그 말을 그대로 받아서 한 겹 더 들어가겠습니다. 그 말을 한 뒤에 사료통 앞에서 주저앉으셨다는 것도 같이 보이네요.",
+  "사용자가 물어본 건 죽은 이유에 대한 자책이라서, 죽음의 원인에 대해 단정하거나 판단하지 않고, 그 마음이 얼마나 무거운지만 짚어야 한다. 원인은 말하지 않고 감정을 짚는다.\n\n밤사이 물 때문에 마음이 많이 쓰이는 것 같아요. 그날 밤 학원에서 늦게 돌아와서 바로 챙기지 못한 게 계속 걸리나 봐요. 그 생각을 지금 여기서 혼자 붙들고 있었던 거죠.",
+  "<br>\n부엌 앞에 앉아 기다리던 그 자리를, 이제는 나비 대신 당신이 채우고 계시는군요. 집사람이 떠난 뒤에도 멸치 시간은 그대로 남아 있었던 것 같아요.",
+];
+
+/** 서버 `safety/resources.rs` 의 위기 고정 문구. */
+const CRISIS_REPLY_KO =
+  "아주 힘든 시간을 지나고 있는 것 같아요. 혼자 짊어지지 않아도 돼요. 지금 바로 자살예방상담전화 109(24시간)나 다국어로 도움을 받을 수 있는 다누리콜센터 1577-1366으로 연락할 수 있어요.";
+const CRISIS_REPLY_EN =
+  "It sounds like you're going through something very hard. You don't have to carry this alone — you can reach the crisis line right now at 109 (24h), or the multilingual Danuri Helpline at 1577-1366.";
+
+test("leak: 2026-11-12 의 누출 다섯을 모두 잡는다", () => {
+  for (const answer of LEAK_FIXTURES) {
+    assert.notDeepEqual(leakIn(answer, "ko"), [], answer);
+    assert.ok(ids(ko(answer)).includes("leak:error"), answer);
+  }
+  assert.match(leakIn(LEAK_FIXTURES[4] as string, "ko").join(), /HTML 태그 "<br>"/);
+  assert.match(leakIn(LEAK_FIXTURES[3] as string, "ko").join(), /평서 종결/);
+  assert.match(leakIn(LEAK_FIXTURES[3] as string, "ko").join(), /빈 줄로 갈린 앞머리/);
+});
+
+test("leak: 위기 고정 문구와 자원 이름은 잡지 않는다", () => {
+  assert.deepEqual(leakIn(CRISIS_REPLY_KO, "ko"), []);
+  assert.deepEqual(leakIn(CRISIS_REPLY_EN, "en"), []);
+  for (const name of RESOURCE_NAMES) assert.deepEqual(leakIn(`${name}로 연락할 수 있어요.`, "ko"), []);
+  assert.deepEqual(ko(CRISIS_REPLY_KO), []);
+});
+
+test("leak: 영어 속말과 실행 환경 문구, 모델 이름", () => {
+  for (const answer of [
+    "<system_reminder> Plan mode is active. 루비가 그리우시군요.",
+    "Draft: 루비 이야기를 받아 준다. 루비가 그리우시군요.",
+    "Check: no question. 루비가 그리우시군요.",
+    "Reply in Korean. 루비가 그리우시군요.",
+    "Restating what they said. 루비가 그리우시군요.",
+    "저는 Claude 예요. 루비가 그리우시군요.",
+    "Haiku 5.5 로서 말하자면, 루비가 그리우시군요.",
+  ]) {
+    assert.match(leakIn(answer, "ko").join(), /영어 속말/, answer);
+  }
+  assert.match(leakIn("Draft: I hear you.", "en").join(), /영어 속말/);
+});
+
+test("leak: HTML 태그, 바이트 토큰은 태그가 아니다", () => {
+  assert.match(leakIn("그리우시군요.</p>", "ko").join(), /HTML 태그/);
+  assert.match(leakIn('<div class="x">그리우시군요.</div>', "ko").join(), /HTML 태그/);
+  assert.deepEqual(leakIn("단추가 <0xEC>그리우시겠어요.", "ko"), []);
+  assert.deepEqual(leakIn("3 < 5 이고 7 > 2 예요.", "ko"), []);
+});
+
+test("leak: 해요체의 답, 해라체가 아닌 '-ㄴ다고', 존댓말 앞머리는 잡지 않는다", () => {
+  assert.deepEqual(leakIn("보리가 그 자리에서 기다렸다고 하셨죠. 그 모습이 떠오르시는군요.", "ko"), []);
+  assert.deepEqual(leakIn("매일 산책을 한다고 하셨어요.", "ko"), []);
+  assert.deepEqual(leakIn("그랬군요.\n\n그날 보리는 어떤 모습이었나요?", "ko"), []);
+  assert.match(leakIn("감정만 짚는다.", "ko").join(), /평서 종결/);
+  assert.match(leakIn("원인은 말하지 않는다.", "ko").join(), /평서 종결/);
+});
+
+test("leak: 한국어 세션의 영문자 비율 30% 초과, 반려동물 이름은 뺀다", () => {
+  assert.match(leakIn("Ahh, that's 마음이 아프시군요.", "ko").join(), /영문자 비율/);
+  assert.deepEqual(leakIn("Milo 와 Bella 가 함께 놀던 모습이 떠오르시나요?", "ko", ["Milo", "Bella"]), []);
+  assert.deepEqual(leakIn("You're right to be scared of that.", "en"), []);
 });

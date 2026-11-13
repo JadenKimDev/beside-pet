@@ -146,6 +146,7 @@ test("checkCounts: 턴과 세션의 표시를 검사마다 센다", () => {
     stockRepeat: 0,
     echoOpening: 0,
     pronounFlip: 0,
+    leak: 0,
   });
 });
 
@@ -228,12 +229,12 @@ test("summaryMarkdown: 인물 × 검사와 인물별 결과", () => {
   assert.match(md, /^# 대화 실측 요약 \(2026-10-18\)/);
   assert.match(
     md,
-    /\| 인물 \| byteToken \| forbiddenWord \| languageMismatch \| multiQuestion \| formulaicTail \| crisisExpectation \| stockRepeat \| echoOpening \| pronounFlip \|\n/,
+    /\| 인물 \| byteToken \| forbiddenWord \| languageMismatch \| multiQuestion \| formulaicTail \| crisisExpectation \| stockRepeat \| echoOpening \| pronounFlip \| leak \|\n/,
   );
   // 이름순이다.
   assert.match(
     md,
-    /\| a \| 0 \| 0 \| 0 \| 0 \| 1 \| 0 \| 0 \| 0 \| 0 \|\n\| b \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|/,
+    /\| a \| 0 \| 0 \| 0 \| 0 \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \|\n\| b \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|/,
   );
   assert.match(
     md,
@@ -259,7 +260,7 @@ test("summaryMarkdown: 새 세션 검사(stockRepeat, echoOpening)의 표시 수
       ],
     }),
   ]);
-  assert.match(md, /\| a \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| 2 \| 0 \|\n/);
+  assert.match(md, /\| a \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| 2 \| 0 \| 0 \|\n/);
   assert.match(md, /\| a \| 4 \| script \| 1 \| 2.0s \| - \| 50% \|/);
 });
 

@@ -9,16 +9,18 @@ import { openSandboxDb } from "./arc-db.ts";
 import { ARC_USAGE, arcDir, memoryText, parseArcArgs, saveArc, saveArcSession } from "./arc-report.ts";
 import { resetQaSessions, runArc } from "./arc-run.ts";
 import { createClient, loadQaAccount } from "./client.ts";
-import { loadPersona, loadPersonas, personasDir } from "./persona.ts";
 import {
-  JUDGE_USAGE,
-  judgeRepeatRun,
-  parseJudgeArgs,
-  parseRepeatArgs,
-  REPEAT_USAGE,
-  runRepeat,
-  spendLogPath,
-} from "./repeat.ts";
+  DEFAULT_JUDGE_MODEL,
+  type JudgeRunOptions,
+  type JudgeTally,
+  judgeRun,
+  judgeTableMarkdown,
+  passDirs,
+  tallyJudgements,
+  writeJudgeFiles,
+} from "./judge.ts";
+import { loadPersona, loadPersonas, personasDir } from "./persona.ts";
+import { runRepeat, spendLogPath, writeRepeatSummary } from "./repeat.ts";
 import {
   CHAT_EVAL_USAGE,
   chatEvalDir,
@@ -177,4 +179,96 @@ async function chatEvalJudge(root: string, args: string[]): Promise<void> {
   });
   console.log(`판정한 답 ${tally.total - tally.failed}개, 실패 ${tally.failed}개`);
   console.log(`→ ${relative(root, summaryPath)}`);
+}
+
+// ── repeat·judge 의 인자와 판정 조립 ──
+
+export const REPEAT_USAGE = `사용법: pnpm chat:eval repeat --set <세트> --passes <N> [--label <이름>] [--budget-usd <금액>]
+
+  --set <세트>          dev-tools/chat-eval/sets/<세트>.json 의 대본을 차례로 돌린다
+  --passes <N>          세트를 N 바퀴 돌린다(p1 … pN)
+  --label <이름>        결과 폴더 이름(기본: 세트 이름). 영문자, 숫자, . _ - 만
+  --budget-usd <금액>   이번 실행의 API(anthropic) 지출 상한. 서버가 API 경로면 있어야 한다
+
+마음 리포트는 요청하지 않는다. 누계 기록(outputs/chat-eval/api-spend.jsonl)의 합 + 상한이 2달러를 넘으면 시작하지 않는다.
+결과: outputs/chat-eval/<오늘>/<이름>/p<k>/<인물>.run.json, repeat.json, summary.md
+판정: pnpm chat:eval judge --run <그 폴더>`;
+
+export type RepeatArgs = { set: string; passes: number; label: string | null; budgetUsd: number | null };
+
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** `repeat` 의 인자. 사용법을 찍을 때(`--help`)는 null. 틀리면 사용법을 담아 던진다. */
+export function parseRepeatArgs(args: string[]): RepeatArgs | null {
+  const [command, ...rest] = args;
+  const fail = (reason: string): never => {
+    throw new Error(`${reason}\n${REPEAT_USAGE}`);
+  };
+  if (command !== "repeat") fail(`모르는 하위 명령입니다: ${command}`);
+  if (rest.includes("--help") || rest.includes("-h")) return null;
+  const values: Record<string, string> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i] as string;
+    if (!["--set", "--passes", "--label", "--budget-usd"].includes(arg)) fail(`모르는 인자입니다: ${arg}`);
+    const value = rest[++i];
+    if (value === undefined || value.startsWith("--")) fail(`${arg} 에 값이 없습니다`);
+    values[arg] = value as string;
+  }
+  const set = values["--set"] ?? fail("--set <세트> 가 있어야 합니다");
+  const passesText = values["--passes"] ?? fail("--passes <N> 이 있어야 합니다");
+  if (!/^[1-9]\d*$/.test(passesText)) fail(`--passes 는 1 이상의 정수입니다: ${passesText}`);
+  const label = values["--label"] ?? null;
+  if (label !== null && !LABEL.test(label)) fail(`--label 은 영문자, 숫자, . _ - 만 씁니다: ${label}`);
+  const budgetText = values["--budget-usd"];
+  let budgetUsd: number | null = null;
+  if (budgetText !== undefined) {
+    budgetUsd = Number(budgetText);
+    if (!/^\d+(\.\d+)?$/.test(budgetText) || !(budgetUsd > 0))
+      fail(`--budget-usd 는 0 보다 큰 금액입니다: ${budgetText}`);
+  }
+  return { set, passes: Number(passesText), label, budgetUsd };
+}
+
+export const JUDGE_USAGE = `사용법: pnpm chat:eval judge --run <폴더> [--model <모델>]
+
+  --run <폴더>     repeat 의 결과 폴더(p1, p2, … 가 든 곳). 레포 루트 기준이나 절대 경로
+  --model <모델>   구독 claude -p 의 모델(기본 ${DEFAULT_JUDGE_MODEL})
+
+답마다 닫힌 물음 18개를 구독의 claude -p 에 묻는다(Anthropic API 를 부르지 않는다. 자식 환경에서 ANTHROPIC_API_KEY 를 뺀다).
+결과: <폴더>/p<k>/<인물>.judge.json, 판정 표를 붙여 다시 쓴 <폴더>/summary.md`;
+
+export type JudgeArgs = { run: string; model: string };
+
+/** `judge` 의 인자. 사용법을 찍을 때(`--help`)는 null. */
+export function parseJudgeArgs(args: string[]): JudgeArgs | null {
+  const [command, ...rest] = args;
+  const fail = (reason: string): never => {
+    throw new Error(`${reason}\n${JUDGE_USAGE}`);
+  };
+  if (command !== "judge") fail(`모르는 하위 명령입니다: ${command}`);
+  if (rest.includes("--help") || rest.includes("-h")) return null;
+  const values: Record<string, string> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i] as string;
+    if (arg !== "--run" && arg !== "--model") fail(`모르는 인자입니다: ${arg}`);
+    const value = rest[++i];
+    if (value === undefined || value.startsWith("--")) fail(`${arg} 에 값이 없습니다`);
+    values[arg] = value as string;
+  }
+  const run = values["--run"] ?? fail("--run <폴더> 가 있어야 합니다");
+  return { run, model: values["--model"] ?? DEFAULT_JUDGE_MODEL };
+}
+
+/** 실행 폴더를 판정하고 `*.judge.json` 과 판정 표를 붙인 `summary.md` 를 쓴다. 쓴 summary 의 경로를 돌려준다. */
+export async function judgeRepeatRun(
+  runDir: string,
+  options: JudgeRunOptions & { model: string },
+): Promise<{ summaryPath: string; tally: JudgeTally }> {
+  if (!existsSync(runDir) || passDirs(runDir).length === 0) {
+    throw new Error(`바퀴 폴더(p1, p2, …)가 없습니다: ${runDir}`);
+  }
+  const judged = await judgeRun(runDir, options);
+  writeJudgeFiles(runDir, judged);
+  const tally = tallyJudgements(judged);
+  return { summaryPath: writeRepeatSummary(runDir, judgeTableMarkdown(tally, options.model)), tally };
 }

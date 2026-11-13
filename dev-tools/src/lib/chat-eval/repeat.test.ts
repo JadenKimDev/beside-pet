@@ -6,15 +6,12 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-
 import { ApiError, type ChatClient, type TurnAnalysisResponse } from "./client.ts";
+import { judgeRepeatRun, parseJudgeArgs, parseRepeatArgs } from "./command.ts";
 import { JUDGE_FIELDS } from "./judge.ts";
 import type { Persona } from "./persona.ts";
 import {
-  judgeRepeatRun,
   loadRepeatRuns,
-  parseJudgeArgs,
-  parseRepeatArgs,
   type RepeatDeps,
   type RepeatPlan,
   type RepeatRunFile,
@@ -44,9 +41,16 @@ const SET: ScriptSet = {
 
 type Call = { method: string; args: string[] };
 
-/** 가짜 서버. 보낸 말 하나에 유료 호출 하나(`provider` 가 anthropic 이면 `usdPerCall`)가 생긴다고 본다. */
-function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
+/**
+ * 일부러 내는 고장. `turn` 은 대본 이름, 그 대본의 몇 번째 시도(1 부터), 턴 번호를 받아 던질 오류를 준다(없으면 null).
+ * `spend` 가 true 를 주면 지출 읽기가 실패한다.
+ */
+type Faults = { turn?: (script: string, attempt: number, n: number) => Error | null; spend?: () => boolean };
+
+/** 가짜 서버. 보낸 말 하나에 유료 호출 하나(`provider` 가 anthropic 이면 `usdPerCall`)가 생긴다고 본다. 실패한 턴도 호출로 센다. */
+function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0, faults: Faults = {}) {
   const calls: Call[] = [];
+  const attempts = new Map<string, number>();
   let sessions: string[] = [];
   let modelCalls = 0;
   const sent = new Map<string, number>();
@@ -77,6 +81,7 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
     },
     startStream: async (id: string) => {
       record("startStream", id);
+      attempts.set(scriptOf(id), (attempts.get(scriptOf(id)) ?? 0) + 1);
       sessions.push(id);
       modelCalls += 1;
       return {
@@ -91,6 +96,8 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
       sent.set(id, n);
       if (scriptOf(id) === "b" && n === 2) throw new ApiError(409, `POST /v1/sessions/${id}/messages/stream`, "closed");
       modelCalls += 1;
+      const fault = faults.turn?.(scriptOf(id), attempts.get(scriptOf(id)) ?? 0, n) ?? null;
+      if (fault !== null) throw fault;
       return { result: reply(id, n), firstTokenMs: 7, tokens: 4 };
     },
     close: async (id: string) => {
@@ -129,8 +136,10 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
     start: unused("start"),
     send: unused("send"),
   };
-  const spendSince = async (since: string): Promise<SpendSummary> =>
-    summarizeSpend(
+  const spendSince = async (since: string): Promise<SpendSummary> => {
+    record("spendSince");
+    if (faults.spend?.() === true) throw new Error("sandbox DB 에 닿지 않습니다(ECONNREFUSED)");
+    return summarizeSpend(
       modelCalls === 0
         ? []
         : [
@@ -147,6 +156,7 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
           ],
       since,
     );
+  };
   return { client, calls, spendSince };
 }
 
@@ -336,22 +346,216 @@ test("API 경로인데 --budget-usd 가 없으면 첫 대본 뒤에 멈추고, �
   }
 });
 
-test("이번 실행의 지출이 상한을 넘으면 다음 바퀴 전에 종료 코드 2 로 멈추고 누계에 한 줄 더한다", async () => {
+test("이번 실행의 지출이 상한을 넘으면 바퀴 안에서도 다음 대본 전에 종료 코드 2 로 멈추고 누계에 한 줄 더한다", async () => {
   const s = setup(['{"at":"2026-11-12T00:00:00Z","label":"proto","usd":0.3687}']);
   try {
     const world = fakeWorld("anthropic", 0.001);
-    const outcome = await runRepeat(s.plan(3, 0.005), s.deps(world));
+    // a: 첫 인사 + 2턴 = 0.003(상한 안), b: 첫 인사 + 1턴(둘째는 409) = 누적 0.005 > 0.004 → long-c 전에 멈춘다
+    const outcome = await runRepeat(s.plan(3, 0.004), s.deps(world));
     assert.equal(outcome.exitCode, BUDGET_EXIT_CODE);
+    assert.equal(outcome.completed, false);
     assert.match(outcome.stopped ?? "", /상한/);
-    assert.ok(outcome.files.every((f) => f.includes("/p1/")));
-    assert.equal(outcome.files.length, 3);
+    assert.deepEqual(
+      outcome.files.map((f) => f.slice(s.outDir.length + 1)),
+      ["p1/a.run.json", "p1/b.run.json"],
+    );
+    assert.equal(
+      world.calls.some((c) => c.method === "startStream" && c.args[0]?.includes("-long-c-")),
+      false,
+    );
     assert.equal(existsSync(join(s.outDir, "p2")), false);
     const records = readSpendRecords(s.spendLog);
     assert.equal(records.length, 2);
-    // 보낸 말: 첫 인사 3 + a 2 + b 1 + long-c 2 = 8 호출
-    assert.ok(Math.abs((records[1]?.usd ?? 0) - 0.008) < 1e-9);
+    assert.ok(Math.abs((records[1]?.usd ?? 0) - 0.005) < 1e-9);
     assert.equal(outcome.recorded?.usd, records[1]?.usd);
-    assert.match(s.logs.join("\n"), /anthropic 0\.0080달러\(8건\)/);
+    assert.match(s.logs.join("\n"), /anthropic 0\.0050달러\(5건\)/);
+    const meta = readRepeatMeta(s.outDir);
+    assert.equal(meta?.exitCode, BUDGET_EXIT_CODE);
+    assert.equal(meta?.completed, false);
+    const summary = readFileSync(join(s.outDir, "summary.md"), "utf8");
+    assert.match(summary, /종료 코드 2\./);
+    assert.match(summary, /멈춤: .*상한/);
+    assert.doesNotMatch(summary, /끝까지 돌았다/);
+  } finally {
+    s.done();
+  }
+});
+
+test("상한이 있는데 지출을 읽지 못하면 첫 대본 전에 멈춘다", async () => {
+  const s = setup();
+  try {
+    const world = fakeWorld("anthropic", 0.001, { spend: () => true });
+    const outcome = await runRepeat(s.plan(2, 0.5), s.deps(world));
+    assert.equal(outcome.exitCode, 1);
+    assert.equal(outcome.completed, false);
+    assert.match(outcome.stopped ?? "", /지출을 읽지 못해 멈춥니다/);
+    assert.equal(methods(world.calls).includes("startStream"), false);
+    assert.equal(existsSync(s.spendLog), false);
+    assert.match(s.logs.join("\n"), /누계 기록에 적지 못했습니다/);
+    const meta = readRepeatMeta(s.outDir);
+    assert.equal(meta?.exitCode, 1);
+    assert.match(readFileSync(join(s.outDir, "summary.md"), "utf8"), /멈춤: .*지출을 읽지 못해/);
+  } finally {
+    s.done();
+  }
+});
+
+test("바퀴 중간에 지출 읽기가 실패해도 상한이 있으면 멈추고, 그 전의 지출 읽기가 되면 누계에 적는다", async () => {
+  const s = setup();
+  try {
+    let reads = 0;
+    // 읽기 차례: a 전, 첫 대본 뒤(budgetPresent), b 전(실패), 끝(성공)
+    const world = fakeWorld("anthropic", 0.001, { spend: () => ++reads === 3 });
+    const outcome = await runRepeat(s.plan(1, 0.5), s.deps(world));
+    assert.equal(outcome.exitCode, 1);
+    assert.match(outcome.stopped ?? "", /지출을 읽지 못해/);
+    assert.deepEqual(
+      outcome.files.map((f) => f.slice(s.outDir.length + 1)),
+      ["p1/a.run.json"],
+    );
+    assert.equal(readSpendRecords(s.spendLog).length, 1);
+    assert.ok(Math.abs((readSpendRecords(s.spendLog)[0]?.usd ?? 0) - 0.003) < 1e-9);
+  } finally {
+    s.done();
+  }
+});
+
+const streamCut = () => new Error("POST /v1/sessions/x/messages/stream: 스트림이 done 없이 끝났습니다");
+
+test("resetBefore 대본은 한 턴이 실패하면 비우고 한 번 다시 돌아, 살아나면 실패 목록이 비고 종료 코드 0", async () => {
+  const s = setup();
+  try {
+    const world = fakeWorld("claude-code", 0, {
+      turn: (script, attempt, n) => (script === "a" && attempt === 1 && n === 1 ? streamCut() : null),
+    });
+    const outcome = await runRepeat(s.plan(1, null), s.deps(world));
+    assert.equal(outcome.exitCode, 0);
+    assert.equal(outcome.completed, true);
+    assert.deepEqual(outcome.failed, []);
+    assert.deepEqual(outcome.skipped, []);
+    assert.equal(existsSync(join(s.outDir, "p1", "a.failed.json")), false);
+    assert.equal(readRun(s.outDir, "p1", "a").closedBy, "flow");
+    // 두 번째 시도 앞에서 다시 비운다: 첫 시도의 세션을 지운다.
+    const aStarts = world.calls.filter((c) => c.method === "startStream" && c.args[0]?.includes("-a-"));
+    assert.equal(aStarts.length, 2);
+    const firstId = aStarts[0]?.args[0] ?? "";
+    assert.ok(world.calls.some((c) => c.method === "remove" && c.args[0] === firstId));
+    const meta = readRepeatMeta(s.outDir);
+    assert.equal(meta?.retried.length, 1);
+    assert.equal(meta?.retried[0]?.turn, 1);
+    assert.equal(meta?.exitCode, 0);
+    const summary = readFileSync(join(s.outDir, "summary.md"), "utf8");
+    assert.match(summary, /끝까지 돌았다\./);
+    assert.match(summary, /다시 돌아 살아난 대본/);
+  } finally {
+    s.done();
+  }
+});
+
+test("두 번 다 실패하면 .failed.json 을 남기고 다음 대본으로 가고, 잇는 대본은 건너뛰고, 끝까지 돌아도 종료 코드 1", async () => {
+  const s = setup();
+  try {
+    const world = fakeWorld("anthropic", 0.001, {
+      turn: (script, _attempt, n) =>
+        script === "a" && n === 1 ? new ApiError(502, "POST /v1/sessions/x/messages/stream", "bad gateway") : null,
+    });
+    const outcome = await runRepeat(s.plan(1, 0.5), s.deps(world));
+    assert.equal(outcome.exitCode, 1);
+    assert.equal(outcome.completed, true);
+    assert.equal(outcome.stopped, null);
+    const failed = JSON.parse(readFileSync(join(s.outDir, "p1", "a.failed.json"), "utf8"));
+    assert.deepEqual(failed, {
+      pass: "p1",
+      script: "a",
+      turn: 1,
+      error: "POST /v1/sessions/x/messages/stream → 502: bad gateway",
+    });
+    assert.equal(existsSync(join(s.outDir, "p1", "a.run.json")), false);
+    assert.deepEqual(outcome.skipped, [
+      { pass: "p1", script: "b", reason: "앞 대본이 실패하거나 건너뛰어 이을 세션이 없다" },
+    ]);
+    assert.equal(
+      world.calls.some((c) => c.method === "startStream" && c.args[0]?.includes("-b-")),
+      false,
+    );
+    assert.deepEqual(
+      outcome.files.map((f) => f.slice(s.outDir.length + 1)),
+      ["p1/long-c.run.json"],
+    );
+    // 실패한 세션은 닫아 둔다.
+    assert.ok(world.calls.some((c) => c.method === "close" && c.args[0]?.includes("-a-")));
+    // 요약은 run.json 만 읽는다: 실패·건너뛴 대본은 분모에 없다.
+    assert.equal(summarizeRepeat(loadRepeatRuns(s.outDir)).sessions, 1);
+    const meta = readRepeatMeta(s.outDir);
+    assert.equal(meta?.exitCode, 1);
+    assert.equal(meta?.completed, true);
+    assert.equal(meta?.failed.length, 1);
+    assert.equal(meta?.skipped.length, 1);
+    const summary = readFileSync(join(s.outDir, "summary.md"), "utf8");
+    assert.match(summary, /세션 1,/);
+    assert.match(summary, /종료 코드 1\./);
+    assert.match(summary, /실패한 대본 1개, 건너뛴 대본 1개/);
+    assert.match(summary, /### 실패한 대본/);
+    assert.match(summary, /### 건너뛴 대본/);
+    assert.doesNotMatch(summary, /끝까지 돌았다\./);
+    // 유료 지출은 누계에 한 줄: a 두 번(첫 인사 + 실패 턴) ×2 + long-c 3 = 7
+    const records = readSpendRecords(s.spendLog);
+    assert.equal(records.length, 1);
+    assert.ok(Math.abs((records[0]?.usd ?? 0) - 0.007) < 1e-9);
+  } finally {
+    s.done();
+  }
+});
+
+test("대본 둘이 연달아 실패하면 멈추고 종료 코드 1, 그때까지의 지출을 누계에 적는다", async () => {
+  const s = setup();
+  try {
+    const world = fakeWorld("anthropic", 0.001, {
+      turn: (script, _attempt, n) => (script !== "b" && n === 1 ? streamCut() : null),
+    });
+    const outcome = await runRepeat(s.plan(2, 0.5), s.deps(world));
+    assert.equal(outcome.exitCode, 1);
+    assert.equal(outcome.completed, false);
+    assert.match(outcome.stopped ?? "", /연달아 실패/);
+    assert.deepEqual(
+      outcome.failed.map((f) => `${f.pass}/${f.script}`),
+      ["p1/a", "p1/long-c"],
+    );
+    assert.equal(existsSync(join(s.outDir, "p2")), false);
+    assert.ok(existsSync(join(s.outDir, "p1", "long-c.failed.json")));
+    const meta = readRepeatMeta(s.outDir);
+    assert.equal(meta?.exitCode, 1);
+    assert.equal(meta?.completed, false);
+    const summary = readFileSync(join(s.outDir, "summary.md"), "utf8");
+    assert.match(summary, /멈춤: .*연달아 실패/);
+    assert.doesNotMatch(summary, /끝까지 돌았다/);
+    assert.equal(readSpendRecords(s.spendLog).length, 1);
+  } finally {
+    s.done();
+  }
+});
+
+test("실패의 오류 문구에서 DB 주소, 인증 쿠키, 비밀번호를 가린다", async () => {
+  const s = setup();
+  try {
+    const leaky = () =>
+      new Error(
+        'connect postgresql://qa:secret-pw@127.0.0.1:5433/beside_pet failed; cookie beside-pet.token=abc.def.ghi; {"password":"hunter2"}',
+      );
+    const world = fakeWorld("claude-code", 0, {
+      turn: (script, _a, n) => (script === "a" && n === 1 ? leaky() : null),
+    });
+    const outcome = await runRepeat(s.plan(1, null), s.deps(world));
+    const written = [
+      readFileSync(join(s.outDir, "p1", "a.failed.json"), "utf8"),
+      readFileSync(join(s.outDir, "repeat.json"), "utf8"),
+      readFileSync(join(s.outDir, "summary.md"), "utf8"),
+      s.logs.join("\n"),
+    ].join("\n");
+    for (const secret of ["secret-pw", "127.0.0.1:5433", "abc.def.ghi", "hunter2"]) {
+      assert.equal(written.includes(secret), false, secret);
+    }
+    assert.match(outcome.failed[0]?.error ?? "", /<DB 주소>/);
   } finally {
     s.done();
   }

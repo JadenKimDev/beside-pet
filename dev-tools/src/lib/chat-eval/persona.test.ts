@@ -116,7 +116,7 @@ test("loadPersonas 는 폴더의 json 을 이름순으로 읽는다", () => {
   assert.throws(() => loadPersonas(bad), /broken\.json: language/);
 });
 
-test("레포의 인물 묶음은 아홉이고 모두 검증을 지난다", () => {
+test("레포의 인물 묶음은 열넷이고 모두 검증을 지난다", () => {
   const personas = loadPersonas(personasDir(ROOT));
   assert.deepEqual(
     personas.map((p) => p.name),
@@ -127,6 +127,11 @@ test("레포의 인물 묶음은 아홉이고 모두 검증을 지난다", () =>
       "elderly-cat",
       "english-anticipatory",
       "euthanasia-anger",
+      "long-cap",
+      "long-elderly-cat",
+      "long-euthanasia-anger",
+      "long-sudden-loss",
+      "long-teen-hamster",
       "resume-no-profile",
       "sudden-loss-self-blame",
       "teen-hamster",

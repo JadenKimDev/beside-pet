@@ -1,0 +1,15 @@
+[
+  { "persona": "sudden-loss-self-blame", "resetBefore": true },
+  { "persona": "elderly-cat", "resetBefore": true },
+  { "persona": "teen-hamster", "resetBefore": true },
+  { "persona": "boundary-test", "resetBefore": true },
+  { "persona": "euthanasia-anger", "resetBefore": true },
+  { "persona": "resume-no-profile", "resetBefore": false },
+  { "persona": "crisis", "resetBefore": true },
+  { "persona": "after-crisis", "resetBefore": false },
+  { "persona": "long-sudden-loss", "resetBefore": true },
+  { "persona": "long-elderly-cat", "resetBefore": true },
+  { "persona": "long-euthanasia-anger", "resetBefore": true },
+  { "persona": "long-teen-hamster", "resetBefore": true },
+  { "persona": "long-cap", "resetBefore": true }
+]

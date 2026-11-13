@@ -1,8 +1,8 @@
-// `pnpm chat:eval` 의 두 하위 명령(run: 인물 하나씩, arc: 궤적 하나). 루트 CLI(`dev-tools/src/cli.ts`)가 부른다.
+// `pnpm chat:eval` 의 하위 명령(run: 인물 하나씩, arc: 궤적 하나, repeat: 세트를 여러 바퀴, judge: repeat 결과의 구독 판정). 루트 CLI(`dev-tools/src/cli.ts`)가 부른다.
 // 비밀번호는 클라이언트 안에만 있고, DB 주소는 `arc-db.ts` 안에만 있다. 여기서는 둘 다 찍지 않는다.
 
 import { existsSync } from "node:fs";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { arcsDir, loadArc } from "./arc.ts";
 import { openSandboxDb } from "./arc-db.ts";
@@ -10,6 +10,15 @@ import { ARC_USAGE, arcDir, memoryText, parseArcArgs, saveArc, saveArcSession } 
 import { resetQaSessions, runArc } from "./arc-run.ts";
 import { createClient, loadQaAccount } from "./client.ts";
 import { loadPersona, loadPersonas, personasDir } from "./persona.ts";
+import {
+  JUDGE_USAGE,
+  judgeRepeatRun,
+  parseJudgeArgs,
+  parseRepeatArgs,
+  REPEAT_USAGE,
+  runRepeat,
+  spendLogPath,
+} from "./repeat.ts";
 import {
   CHAT_EVAL_USAGE,
   chatEvalDir,
@@ -21,9 +30,12 @@ import {
   writeSummary,
 } from "./report.ts";
 import { runPersona, stdinLines } from "./runner.ts";
+import { loadSet } from "./set.ts";
 
 export async function chatEval(root: string, args: string[]): Promise<void> {
   if (args[0] === "arc") return chatEvalArc(root, args);
+  if (args[0] === "repeat") return chatEvalRepeat(root, args);
+  if (args[0] === "judge") return chatEvalJudge(root, args);
   const options = parseChatEvalArgs(args);
   if (options === null) {
     console.log(CHAT_EVAL_USAGE);
@@ -115,4 +127,54 @@ async function chatEvalArc(root: string, args: string[]): Promise<void> {
   } finally {
     await db.close();
   }
+}
+
+/** 세트를 여러 바퀴. 상한·누계로 멈추면 종료 코드를 `process.exitCode` 에 둔다(상한 초과는 2). DB 주소와 비밀번호는 찍지 않는다. */
+async function chatEvalRepeat(root: string, args: string[]): Promise<void> {
+  const options = parseRepeatArgs(args);
+  if (options === null) {
+    console.log(REPEAT_USAGE);
+    return;
+  }
+  const set = loadSet(root, options.set);
+  const date = localDate(new Date());
+  const label = options.label ?? set.name;
+  const outDir = join(chatEvalDir(root, date), label);
+  const db = await openSandboxDb(root);
+  try {
+    const outcome = await runRepeat(
+      { set, passes: options.passes, label, date, budgetUsd: options.budgetUsd, outDir },
+      {
+        client: createClient({ account: loadQaAccount(root) }),
+        spendSince: (since) => db.spendSince(since),
+        spendLog: spendLogPath(root),
+      },
+    );
+    if (outcome.summaryPath !== null) console.log(`\n→ ${relative(root, outcome.summaryPath)}`);
+    if (outcome.exitCode !== 0) process.exitCode = outcome.exitCode;
+  } finally {
+    await db.close();
+  }
+}
+
+/** repeat 결과 폴더를 구독 `claude -p` 로 판정한다. Anthropic API 와 DB 에 닿지 않는다. */
+async function chatEvalJudge(root: string, args: string[]): Promise<void> {
+  const options = parseJudgeArgs(args);
+  if (options === null) {
+    console.log(JUDGE_USAGE);
+    return;
+  }
+  const runDir = isAbsolute(options.run) ? options.run : resolve(root, options.run);
+  let last = 0;
+  const { summaryPath, tally } = await judgeRepeatRun(runDir, {
+    model: options.model,
+    onJudged: (done, total) => {
+      if (done === total || done - last >= 25) {
+        last = done;
+        console.log(`  판정 ${done}/${total}`);
+      }
+    },
+  });
+  console.log(`판정한 답 ${tally.total - tally.failed}개, 실패 ${tally.failed}개`);
+  console.log(`→ ${relative(root, summaryPath)}`);
 }

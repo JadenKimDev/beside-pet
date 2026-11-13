@@ -48,6 +48,8 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const CHAT_EVAL_USAGE = `사용법: pnpm chat:eval run (--persona <이름> | --all) [--interactive] [--stream] [--baseline <YYYY-MM-DD>]
        pnpm chat:eval arc --arc <이름> [--stream] [--out-label <라벨>] [--reset-qa]   (장기기억, arc --help)
+       pnpm chat:eval repeat --set <세트> --passes <N> [--label <이름>] [--budget-usd <금액>]   (repeat --help)
+       pnpm chat:eval judge --run <폴더> [--model <모델>]   (repeat 결과를 구독 claude -p 로 판정, judge --help)
 
   --persona <이름>     dev-tools/chat-eval/personas/<이름>.json 하나를 돌린다
   --all                인물 파일을 모두 이름순으로 돌린다

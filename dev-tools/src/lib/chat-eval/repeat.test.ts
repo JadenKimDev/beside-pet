@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { ApiError, type ChatClient } from "./client.ts";
+import { ApiError, type ChatClient, type TurnAnalysisResponse } from "./client.ts";
 import { JUDGE_FIELDS } from "./judge.ts";
 import type { Persona } from "./persona.ts";
 import {
@@ -42,7 +42,7 @@ const SET: ScriptSet = {
   ],
 };
 
-type Call = { method: string; args: unknown[] };
+type Call = { method: string; args: string[] };
 
 /** 가짜 서버. 보낸 말 하나에 유료 호출 하나(`provider` 가 anthropic 이면 `usdPerCall`)가 생긴다고 본다. */
 function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
@@ -50,14 +50,20 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
   let sessions: string[] = [];
   let modelCalls = 0;
   const sent = new Map<string, number>();
-  const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
+  const record = (method: string, ...args: string[]): void => {
+    calls.push({ method, args });
+  };
+  const unused = (method: string) => async (): Promise<never> => {
+    record(method);
+    throw new Error(`repeat 은 ${method} 를 부르지 않는다`);
+  };
   const scriptOf = (id: string) => id.split("-").slice(3, -1).join("-");
   const reply = (id: string, n: number) => {
     const script = scriptOf(id);
     const done = script === "a" && n === 2;
     return { reply: `${script} 의 ${n}번째 답`, task: 1, progress: n, supportLevel: 1, done };
   };
-  const client = {
+  const client: ChatClient = {
     baseUrl: "http://127.0.0.1:9",
     health: async () => record("health"),
     login: async () => record("login"),
@@ -105,21 +111,23 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
       return {
         sessionId: id,
         closed: true,
-        analyses: Array.from({ length: n }, () => ({
-          at: "",
-          task: 1,
-          phase: "deepen",
-          risk: { level: 0, detectedBy: "none" },
-          transition: { from: 1, to: 1, advanced: false, retryCount: 0 },
-          knowledge: [],
-        })),
+        analyses: Array.from(
+          { length: n },
+          (): TurnAnalysisResponse => ({
+            at: "",
+            task: 1,
+            phase: "deepen",
+            risk: { level: 0, detectedBy: "none" },
+            transition: { from: 1, to: 1, advanced: false, retryCount: 0 },
+            knowledge: [],
+          }),
+        ),
         history: [],
       };
     },
-    report: async (id: string) => {
-      record("report", id);
-      throw new Error("repeat 은 리포트를 요청하지 않는다");
-    },
+    report: unused("report"),
+    start: unused("start"),
+    send: unused("send"),
   };
   const spendSince = async (since: string): Promise<SpendSummary> =>
     summarizeSpend(
@@ -139,7 +147,7 @@ function fakeWorld(provider: "anthropic" | "claude-code", usdPerCall = 0) {
           ],
       since,
     );
-  return { client: client as unknown as ChatClient, calls, spendSince };
+  return { client, calls, spendSince };
 }
 
 function setup(spendLines: string[] = []) {

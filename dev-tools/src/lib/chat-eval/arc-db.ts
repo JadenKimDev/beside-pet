@@ -8,11 +8,14 @@
 //   그래서 그 세션의 API 호출(상태, 전사, 분석, 리포트)을 모두 마친 뒤에 민다. 재개는 DB 에서 `created_at DESC` 로 고른다.
 // - 장기기억(#38)은 건수만 센다: 소유자의 `current_memory` 행 수와 종류별 수, `memory_optouts` 행 수. 본문 칸
 //   (`memory_notes.text`, `pets.name`)은 어떤 쿼리도 SELECT 하지 않는다. 테이블이 없으면(마이그레이션 전) null 이다.
+// - `repeat` 의 지출(#54)은 같은 연결로 `spend.ts` 의 `SPEND_SQL` 을 돌린다.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import pg from "pg";
+
+import { SPEND_SQL, type SpendDbRow, type SpendSummary, summarizeSpend } from "./spend.ts";
 
 const SANDBOX_HOSTS = ["127.0.0.1", "localhost"];
 const SANDBOX_PORT = "5433";
@@ -55,7 +58,7 @@ export function sandboxDatabaseUrl(root: string, env: NodeJS.ProcessEnv = proces
     if (url === null) throw new Error(`${ENV_FILE} 에 DATABASE_URL 이 없습니다`);
   }
   if (!isSandboxUrl(url)) {
-    throw new Error(`${source} 가 sandbox(127.0.0.1:${SANDBOX_PORT})가 아니라 날짜 밀기를 거부합니다`);
+    throw new Error(`${source} 가 sandbox(127.0.0.1:${SANDBOX_PORT})가 아니라 연결을 거부합니다`);
   }
   return url;
 }
@@ -116,6 +119,8 @@ export type SandboxDb = {
   memoryCounts(sessionId: string): Promise<MemoryCounts | null>;
   /** 그 세션의 기억 추출 호출(`llm_calls.purpose = 'memory_extract'`) 수. 추출이 끝나기를 기다리는 데 쓴다. */
   extractCalls(sessionId: string): Promise<number>;
+  /** `since`(ISO 시각) 뒤의 모델 호출을 공급자·모델·종류별로 센 것. 비용은 뷰 `llm_call_costs` 가 구한다. 본문 칸은 없다. */
+  spendSince(since: string): Promise<SpendSummary>;
   close(): Promise<void>;
 };
 
@@ -180,6 +185,10 @@ export async function openSandboxDb(root: string): Promise<SandboxDb> {
     async extractCalls(sessionId) {
       const result = await client.query<{ n: string }>(EXTRACT_CALLS_SQL, [sessionId]);
       return Number(result.rows[0]?.n ?? 0);
+    },
+    async spendSince(since) {
+      const result = await client.query<SpendDbRow>(SPEND_SQL, [since]);
+      return summarizeSpend(result.rows, since);
     },
     close: () => client.end(),
   };
